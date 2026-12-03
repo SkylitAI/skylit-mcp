@@ -28,6 +28,7 @@ info:
     | Endpoint       | Cost |
     |----------------|-----:|
     | `/v1/history`  | 1    |
+    | `/v1/orbs`     | 1    |
     | `/v1/search`   | 1    |
     | `/v1/symbols`  | 1    |
     | `/v1/config`   | 0    |
@@ -315,11 +316,146 @@ paths:
           description: |
             `datafeed_unavailable`: the bar store could not answer (a cache
             failure, or the server could not read its own clock); retry.
-            Refunded. Also every code of the shared `Unavailable` response
-            (`api_paused`, `credit_check_failed`).
+            `history_busy`: this server is serving other large history reads;
+            retry after the `Retry-After` header (1 s). Both refunded. Also
+            every code of the shared `Unavailable` response (`api_paused`,
+            `credit_check_failed`).
+          headers: { Retry-After: { schema: { type: integer } } }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HistoryError" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+
+  /v1/orbs:
+    get:
+      summary: Atlas orbs for one past trading session
+      operationId: getOrbs
+      x-credits: 1
+      tags: [History]
+      description: |
+        Atlas's native GEX levels for one completed session, with the same
+        response body as the app's internal levels request for that date.
+        Enabled per account by grant (`atlas.orbs = 1`); otherwise answers
+        `403` `not_entitled`. A futures symbol also needs `atlas.futures = 1`.
+
+        `date` must be a NYSE trading day from 2023-03-28 inclusive and strictly
+        before today's date in New York. Per-symbol coverage may start later.
+        Today, future dates, weekends and holidays are refused before charging.
+        Only the parameters listed below are accepted. `v` and `_t` are accepted
+        and ignored cache-busters. Any other parameter is a `400`
+        `invalid_parameter` before metering. Derived overlays and snapshots
+        are not available on this route.
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          schema: { type: string }
+          example: SPXW
+        - name: date
+          in: query
+          required: true
+          description: One past trading date in New York, YYYY-MM-DD.
+          schema: { type: string, format: date }
+          example: "2026-07-08"
+        - name: data_type
+          in: query
+          schema: { type: string, enum: [gamma, vanna, combined], default: gamma }
+        - name: nodes
+          in: query
+          description: Fixed count (10 by default), or p1 through p99 for percent of king.
+          schema: { type: string }
+          example: "10"
+        - name: exp_mode
+          in: query
+          schema:
+            type: string
+            enum: [current, next_n, week, week2, month, month2, quarter, quarter2, mopex, mopex2, qopex, qopex2, all]
+            default: next_n
+        - name: exp_count
+          in: query
+          description: For next_n, includes the front expiration plus this many following expirations.
+          schema: { type: integer, minimum: 1, maximum: 400, default: 5 }
+        - name: exp_kinds
+          in: query
+          description: Comma list of expiration kinds the orbs rank over (0dte, weekly, monthly, quarterly), as on internal levels. Absent or all four = every expiration.
+          schema: { type: string }
+        - name: extended
+          in: query
+          description: Include 04:00-20:00 ET; false uses regular hours.
+          schema: { type: boolean, default: false }
+        - name: rth
+          in: query
+          description: Accepted cache discriminator; ignored, as on internal levels.
+          schema: { type: string }
+        - name: as_of
+          in: query
+          description: Accepted legacy Unix seconds; ignored, as on internal levels.
+          schema: { type: integer, format: int64 }
+        - name: derived_ratio
+          in: query
+          description: Accepted for replay compatibility; no derived overlays are requested.
+          schema: { type: string, enum: [minute, latest], default: minute }
+        - name: v
+          in: query
+          schema: { type: string }
+        - name: _t
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Native Atlas levels body; levels may be empty when this symbol has no data.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, levels, level_count, expirations]
+                properties:
+                  success: { type: boolean }
+                  levels:
+                    type: array
+                    items:
+                      type: object
+                      required: [t, s, l]
+                      properties:
+                        t: { type: integer, format: int64, description: Minute start in Unix seconds. }
+                        s: { type: number, description: Spot price. }
+                        l:
+                          type: array
+                          items:
+                            type: object
+                            required: [k, v, d]
+                            properties:
+                              k: { type: number, description: Strike. }
+                              v: { type: number, description: Exposure magnitude. }
+                              d: { type: integer, enum: [-1, 0, 1], description: "Net exposure sign; zero means neutral net exposure." }
+                              net: { type: number, description: Signed net exposure where available. }
+                  level_count: { type: integer }
+                  expirations: { type: array, items: { type: string, format: date } }
+        "400":
+          description: Invalid date or parameter; no credit charged.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/InsufficientCredits" }
+        "403":
+          description: Account lacks the orbs grant or applicable futures grant, or access is refused by its plan.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "429":
+          description: Too many concurrent requests; retry after the Retry-After header.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "422":
+          description: |
+            `request_too_large`: this session's orbs board is too large for
+            the service to build. Refunded; retrying will not help.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503":
+          description: |
+            Temporarily unavailable: `orbs_busy` when this server is building
+            other past-session orbs (retry after the `Retry-After` header),
+            `orbs_unavailable` when the levels read fails, `api_paused`, or
+            `credit_check_failed`. All refunded. Backend error details are
+            never returned; retry later.
+          headers: { Retry-After: { schema: { type: integer } } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "504": { $ref: "#/components/responses/GatewayTimeout" }
 
   /v1/stream/bars:

@@ -196,6 +196,7 @@ paths:
         fewer symbols.
       parameters:
         - $ref: "#/components/parameters/Symbols"
+        - $ref: "#/components/parameters/Engine"
         - $ref: "#/components/parameters/Metric"
         - $ref: "#/components/parameters/MaxStrikes"
         - $ref: "#/components/parameters/MaxExpirations"
@@ -303,6 +304,7 @@ paths:
           required: true
           description: RFC3339 instant to replay (e.g. `2026-03-05T10:01:00Z`). Not before 2023-03-28.
           schema: { type: string, format: date-time }
+        - $ref: "#/components/parameters/Engine"
         - $ref: "#/components/parameters/Metric"
         - $ref: "#/components/parameters/MaxStrikes"
         - $ref: "#/components/parameters/MaxExpirations"
@@ -404,6 +406,7 @@ paths:
           required: true
           description: RFC3339 end of the window (inclusive). At most 15 minutes after `from`, not in the future.
           schema: { type: string, format: date-time }
+        - $ref: "#/components/parameters/Engine"
         - $ref: "#/components/parameters/Metric"
         - $ref: "#/components/parameters/MaxStrikes"
         - $ref: "#/components/parameters/MaxExpirations"
@@ -564,6 +567,7 @@ paths:
           required: false
           description: v2 resume cursor — the last `id:` received.
           schema: { type: string }
+        - $ref: "#/components/parameters/Engine"
         - $ref: "#/components/parameters/Metric"
         - $ref: "#/components/parameters/MaxStrikes"
         - $ref: "#/components/parameters/MaxExpirations"
@@ -624,6 +628,7 @@ paths:
       tags: [Heatmap]
       parameters:
         - $ref: "#/components/parameters/Symbols"
+        - $ref: "#/components/parameters/Engine"
         - $ref: "#/components/parameters/Metric"
         - $ref: "#/components/parameters/MaxStrikes"
         - $ref: "#/components/parameters/MaxExpirations"
@@ -764,6 +769,7 @@ paths:
           required: false
           description: Cover the extended session (04:00-20:00 ET) instead of the regular session (09:30-16:00 ET).
           schema: { type: boolean, default: false }
+        - $ref: "#/components/parameters/Engine"
         - $ref: "#/components/parameters/Metric"
       responses:
         "200":
@@ -1529,6 +1535,25 @@ components:
       schema:
         type: string
         example: SPXW,SPY,QQQ
+    Engine:
+      name: engine
+      in: query
+      required: false
+      description: |
+        Calculation engine used to build the heatmap surface. Defaults to `v1`
+        (`legacy`).
+        - `v1` / `legacy`: Standard Heatseeker engine (default).
+        - `lite`: Lightweight real-time engine.
+        - `genesis`: Genesis next-generation exposure engine.
+        - `echelon`: Institutional flagship engine (requires institutional engine
+          access on covered index roots; automatically uses `genesis` on all
+          other symbols).
+        - `pure`: Raw 1-minute institutional positioning engine (covered index
+          roots only; requires institutional engine access).
+      schema:
+        type: string
+        enum: [v1, legacy, lite, genesis, echelon, pure]
+        default: v1
     Metric:
       name: metric
       in: query

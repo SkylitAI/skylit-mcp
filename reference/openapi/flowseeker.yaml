@@ -434,6 +434,16 @@ paths:
           in: query
           required: false
           schema: { type: integer, minimum: 0 }
+        - name: min_moneyness_pct
+          in: query
+          required: false
+          description: Minimum moneyness % (inclusive). Negative is in the money, positive out of the money; `-20` excludes deep ITM, the same cut as `/v1/market/tide`'s `exclude_deep_itm`.
+          schema: { type: number, format: double }
+        - name: max_moneyness_pct
+          in: query
+          required: false
+          description: Maximum moneyness % (inclusive). Negative is in the money, positive out of the money.
+          schema: { type: number, format: double }
         - name: date
           in: query
           required: false
@@ -492,6 +502,16 @@ paths:
           in: query
           required: false
           schema: { type: integer, minimum: 0 }
+        - name: min_moneyness_pct
+          in: query
+          required: false
+          description: Minimum moneyness % (inclusive). Negative is in the money, positive out of the money; `-20` excludes deep ITM, the same cut as `/v1/market/tide`'s `exclude_deep_itm`.
+          schema: { type: number, format: double }
+        - name: max_moneyness_pct
+          in: query
+          required: false
+          description: Maximum moneyness % (inclusive). Negative is in the money, positive out of the money.
+          schema: { type: number, format: double }
         - name: date
           in: query
           required: false
@@ -6769,6 +6789,12 @@ components:
           format: double
           description: "`price × size` (USD)."
         size: { type: integer, minimum: 0, description: Shares. }
+        allTimeRank:
+          type: integer
+          minimum: 1
+          description: >-
+            Rank of this print among every stored print for the ticker, by notional
+            (1 = largest on record, as of the window's end). Omitted outside the top 20.
 
     DarkPoolTopPrintsSuccess:
       type: object
