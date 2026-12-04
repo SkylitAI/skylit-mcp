@@ -272,6 +272,12 @@ paths:
             Moneyness category filter. Comma-separated for multiple
             (e.g. `otm,deep_otm`). Every token must be one of the listed
             values; an unknown token returns `400`.
+
+            Categories are ranges of `moneyness_percent` (negative is in the
+            money, positive out of the money). Each includes its lower edge
+            and excludes its upper edge, so no trade falls in two:
+            `deep_itm` below −20%, `itm` −20% up to −3%, `atm` −3% up to +3%,
+            `otm` +3% up to +20%, `deep_otm` +20% and up. Exactly +3% is `otm`.
           schema:
             type: string
             enum: [deep_itm, itm, atm, otm, deep_otm, all]
@@ -359,8 +365,8 @@ paths:
           in: query
           required: false
           description: |
-            If `true`, attach `cluster*` fields when a trade is part of a
-            multi-leg cluster (sweep, condor, etc.).
+            If `true`, attach each single-leg, non-cross trade's repeated-hits
+            group as `cluster` (see `ClusterInfo`).
           schema: { type: boolean, default: true }
         - name: date
           in: query
@@ -442,7 +448,7 @@ paths:
         - name: max_moneyness_pct
           in: query
           required: false
-          description: Maximum moneyness % (inclusive). Negative is in the money, positive out of the money.
+          description: Maximum moneyness % (inclusive). Negative is in the money, positive out of the money. The `moneyness` categories exclude their upper edge, so to match one exactly stop just below it (e.g. `otm` is `min_moneyness_pct=3&max_moneyness_pct=19.99`).
           schema: { type: number, format: double }
         - name: date
           in: query
@@ -510,7 +516,7 @@ paths:
         - name: max_moneyness_pct
           in: query
           required: false
-          description: Maximum moneyness % (inclusive). Negative is in the money, positive out of the money.
+          description: Maximum moneyness % (inclusive). Negative is in the money, positive out of the money. The `moneyness` categories exclude their upper edge, so to match one exactly stop just below it (e.g. `otm` is `min_moneyness_pct=3&max_moneyness_pct=19.99`).
           schema: { type: number, format: double }
         - name: date
           in: query
@@ -925,6 +931,12 @@ paths:
         | `ts_event_ns` | `timestampNs` | Nanoseconds since the epoch, as a string. `ts_event` stays in milliseconds. |
         | `moneyness_category` | `moneyness` | `DEEP_ITM`, `ITM`, `ATM`, `OTM`, `DEEP_OTM`. The stream's own `moneyness` is the simple side-of-spot label (`ITM`/`ATM`/`OTM`). |
         | `liquidity_grade` | `liquidityGrade` | `null` when either side of the quote is missing. |
+        | `cluster_id` | `cluster.clusterId` | Repeated-hit group. Absent on multi-leg and cross trades. |
+        | `cluster_seq` | `cluster.clusterSeq` | This print's place in its group, from 1. |
+
+        A trade with `cluster_seq` of 2 or more repeats an earlier hit on the
+        same contract. A group's count, span and premium keep growing for up
+        to 2 seconds after it opens, so only `/v1/flow/{ticker}` returns them.
 
         Prints of one contract often share a millisecond, so match on
         `trade_id` (or `ts_event_ns` plus `raw_symbol`), not on `ts_event`.
@@ -1214,6 +1226,10 @@ paths:
         - name: moneyness
           in: query
           required: false
+          description: |
+            Moneyness category, with the same ranges as `/v1/flow/{ticker}`'s
+            `moneyness`: `deep_itm` below −20%, `itm` −20% up to −3%, `atm`
+            −3% up to +3%, `otm` +3% up to +20%, `deep_otm` +20% and up.
           schema:
             type: string
             enum: [deep_itm, itm, atm, otm, deep_otm, all]
@@ -1304,6 +1320,11 @@ paths:
         - name: moneyness_filter
           in: query
           required: false
+          description: |
+            Moneyness category, with the same ranges as `/v1/flow/{ticker}`'s
+            `moneyness` (also used for `byMoneyness`): `deep_itm` below −20%,
+            `itm` −20% up to −3%, `atm` −3% up to +3%, `otm` +3% up to +20%,
+            `deep_otm` +20% and up.
           schema:
             type: string
             enum: [deep_itm, itm, atm, otm, deep_otm, all]
@@ -1411,7 +1432,9 @@ paths:
       tags: [Analytics]
       description: |
         Splits calls and puts across `deep_itm / itm / atm / otm /
-        deep_otm` buckets with premium, sentiment, percentage of total,
+        deep_otm` buckets (the same ranges as `/v1/flow/{ticker}`'s
+        `moneyness`: below −20%, −20% up to −3%, −3% up to +3%, +3% up to
+        +20%, +20% and up) with premium, sentiment, percentage of total,
         and trade count. Surfaces detected patterns (e.g. heavy OTM call
         accumulation, ATM concentration, deep-OTM lottery tickets) and a
         directional `signal`/`dominantStrategy` interpretation.
@@ -2226,6 +2249,10 @@ paths:
           schema: { type: boolean, default: false }
         - in: query
           name: moneyness
+          description: |
+            By `moneyness_percent`: `ITM` below −3%, `ATM` −3% up to +3%, `OTM`
+            +3% and up. The same edges as the five `moneyness` categories on
+            `/v1/flow/{ticker}`, with deep ITM / deep OTM folded into `ITM` / `OTM`.
           schema: { type: string, enum: [ITM, ATM, OTM] }
         - in: query
           name: min_moneyness_pct
@@ -2818,6 +2845,10 @@ paths:
           schema: { type: number, format: double, minimum: 0, maximum: 1 }
         - in: query
           name: moneyness
+          description: |
+            By `moneyness_percent`: `ITM` below −3%, `ATM` −3% up to +3%, `OTM`
+            +3% and up. The same edges as the five `moneyness` categories on
+            `/v1/flow/{ticker}`, with deep ITM / deep OTM folded into `ITM` / `OTM`.
           schema: { type: string, enum: [ITM, ATM, OTM] }
         - in: query
           name: min_moneyness_pct
@@ -4440,14 +4471,38 @@ components:
     ClusterInfo:
       type: object
       description: |
-        Present when `includeClusters=true` and the trade is part of a sweep,
-        condor, or other multi-leg cluster.
-      required: [clusterId, clusterTradeCount, clusterTotalPremium, clusterTimeSpanSeconds]
+        The trade's repeated-hits group, present on single-leg, non-cross
+        trades when `include_clusters=true`. A group is the prints on the same
+        contract where each is at most 1 s after the previous one and at most
+        2 s after the group's first; multi-leg and cross prints never join one,
+        and duplicate prints count once. Every trade belongs to a group, so a
+        lone print has `clusterTradeCount` 1. A group whose last print is
+        under 2 s old can still grow.
+      required: [clusterId, clusterTradeCount, clusterSeq, clusterTotalPremium, clusterTimeSpanSeconds, clusterTimeSpanMs, repeatedHit]
       properties:
-        clusterId: { type: string }
-        clusterTradeCount: { type: integer, minimum: 1 }
-        clusterTotalPremium: { type: number }
-        clusterTimeSpanSeconds: { type: integer, minimum: 0 }
+        clusterId:
+          type: string
+          description: "`<contract symbol>:<first print's timestamp, ns>`; the same on every call."
+        clusterTradeCount:
+          type: integer
+          minimum: 1
+          description: Prints in the group (the hit count).
+        clusterSeq:
+          type: integer
+          minimum: 1
+          description: This trade's position in the group, from 1.
+        clusterTotalPremium:
+          type: number
+          description: Premium of every print in the group (USD).
+        clusterTimeSpanSeconds: { type: integer, minimum: 0, maximum: 2 }
+        clusterTimeSpanMs:
+          type: integer
+          minimum: 0
+          maximum: 2000
+          description: First print to last, in milliseconds.
+        repeatedHit:
+          type: boolean
+          description: Two or more hits and no floor print in the group.
 
     FlowTradeItem:
       type: object
@@ -4520,9 +4575,9 @@ components:
           type: string
           description: |
             From `moneynessPct` (negative is in the money), with the same bands
-            as the `moneyness` filter: `DEEP_ITM` (below −20%), `ITM` (−20% to
-            −3%), `ATM` (−3% to +3%), `OTM` (+3% to +20%), `DEEP_OTM` (+20% and
-            up).
+            as the `moneyness` filter: `DEEP_ITM` (below −20%), `ITM` (−20% up
+            to −3%), `ATM` (−3% up to +3%), `OTM` (+3% up to +20%), `DEEP_OTM`
+            (+20% and up). Each includes its lower edge and excludes its upper.
           enum: [DEEP_ITM, ITM, ATM, OTM, DEEP_OTM]
         moneynessPct: { type: number }
         moneynessWeight: { type: number }

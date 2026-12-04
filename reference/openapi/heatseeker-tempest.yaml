@@ -1543,16 +1543,9 @@ components:
         Calculation engine used to build the heatmap surface. Defaults to `v1`
         (`legacy`).
         - `v1` / `legacy`: Standard Heatseeker engine (default).
-        - `lite`: Lightweight real-time engine.
-        - `genesis`: Genesis next-generation exposure engine.
-        - `echelon`: Institutional flagship engine (requires institutional engine
-          access on covered index roots; automatically uses `genesis` on all
-          other symbols).
-        - `pure`: Raw 1-minute institutional positioning engine (covered index
-          roots only; requires institutional engine access).
       schema:
         type: string
-        enum: [v1, legacy, lite, genesis, echelon, pure]
+        enum: [v1, legacy]
         default: v1
     Metric:
       name: metric
