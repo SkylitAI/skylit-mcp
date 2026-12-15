@@ -55,8 +55,10 @@ info:
 
     | Tier | Credits | Routes |
     |------|--------:|--------|
-    | Light | 1 | single-key reads, ratios, scores, discovery/search lists, expirations, rvol, per-contract bull/bear, the flow feed, insider and congressional filings (per ticker and the latest feeds) |
-    | Medium | 3 | charts, full chains, by-strike matrix, momentum/baseline/strikes, tide, aggregate, sweeps, market, sector, market-breadth, chain bull/bear, unusual-volume/oi screeners, dark-pool top-prints, insider and congressional top-names |
+    | Free | 0 | `/v1/underlying/search` |
+    | Light | 1 | single-key reads, ratios, scores, discovery lists, expirations, rvol, per-contract bull/bear, charts (per 30 days), insider and congressional filings (per ticker and the latest feeds), the scored flow feed `/v1/flow/{ticker}`, weekly top contracts |
+    | Flow | 2 | per-ticker tide `/v1/flow/{ticker}/tide` |
+    | Medium | 3 | full chains, by-strike matrix, momentum/baseline/strikes, aggregate, sweeps, market, sector, market-breadth, chain bull/bear, unusual-volume/oi screeners, top contracts (daily without a ticker), dark-pool top-prints, insider and congressional top-names |
     | Heavy | 5 | trade feeds (`/trades`, dark-pool trades), history (`/history`, `historical-compare`), bulk endpoints |
 
     **Range-priced routes.** Where the range you ask for drives the work, the
@@ -67,11 +69,11 @@ info:
     | Route | Cap | Price |
     |-------|-----|-------|
     | `/v1/market/tide` | `interval` ≤ 30D with an intraday `bucket` (`1min`–`30min`), ≤ 360D with `1d`/`1w`; ≤ 5D with `exclude_deep_itm=true` | 3 × ⌈days ÷ 30⌉; with `exclude_deep_itm=true`, 3 per trading day |
-    | `/v1/underlying/{ticker}/chart`, `/v1/contract/{symbol}/chart` | `interval` ≤ 30D with an intraday `bucket`, ≤ 365D with `1d`/`1w` | 3 × ⌈days ÷ 30⌉ |
+    | `/v1/underlying/{ticker}/chart`, `/v1/contract/{symbol}/chart` | `interval` ≤ 30D with an intraday `bucket`, ≤ 365D with `1d`/`1w` | 1 × ⌈days ÷ 30⌉ |
     | `/v1/aggregate/{ticker}` | at most 8 `timeframes` | 3 × ⌈summed window days ÷ 30⌉ (`all` = 130 days = 15 credits) |
     | `/v1/contract/top/daily` | — | 1 with `ticker`, 3 without (market-wide scan) |
 
-    `/v1/openapi.json` is free. When you run out of credits the API returns
+    `/v1/openapi.json` and `/v1/underlying/search` are free. When you run out of credits the API returns
     `402` `insufficient_credits`; a suspended account returns `403`
     `account_suspended`; a transient billing-store error returns `503`
     `credit_check_failed` (safe to retry). These billing codes are lowercase
@@ -475,14 +477,19 @@ paths:
     get:
       summary: Per-ticker net-premium time series ("flow tide")
       operationId: getFlowTide
-      x-credits: 3
+      x-credits: 2
       tags: [Flow]
       description: |
         Bucketed bullish vs bearish premium time series for a single ticker,
-        with cumulative net premium and per-bucket VWF/SDF/FIR. The
+        with cumulative net premium and per-bucket VWF/SDF/FIR. Each bar also
+        splits premium by calls and puts (`callBullishPremium`,
+        `putBearishPremium`, …), so one call covers both sides. The
         ticker-level analogue of `/v1/market/tide`.
 
-        **Cost:** 3 credits per call. Counts toward your key's per-minute [rate limit](https://www.skylit.ai/docs/api-reference/rate-limits-and-retries).
+        Prints later voided by a cancel are excluded (from 2026-07-22 on), so
+        a bar can shrink slightly when a cancel arrives after it printed.
+
+        **Cost:** 2 credits per call. Counts toward your key's per-minute [rate limit](https://www.skylit.ai/docs/api-reference/rate-limits-and-retries).
       parameters:
         - $ref: "#/components/parameters/Ticker"
         - $ref: "#/components/parameters/StartTime"
@@ -1781,6 +1788,9 @@ paths:
         `manualNpp` variant with the script-trade exclusion logic
         relaxed for callers that need raw flow.
 
+        Prints later voided by a cancel are excluded (from 2026-07-22 on), so
+        a bar can shrink slightly when a cancel arrives after it printed.
+
         **Cost:** 3 credits per started 30 days of `interval`; with `exclude_deep_itm=true`, 3 credits per trading day. Counts toward your key's per-minute [rate limit](https://www.skylit.ai/docs/api-reference/rate-limits-and-retries).
       parameters:
         - name: interval
@@ -1885,13 +1895,13 @@ paths:
     get:
       summary: Prefix-search active tickers
       operationId: searchUnderlyings
-      x-credits: 1
+      x-credits: 0
       tags: [Underlying]
       description: |
         Case-insensitive prefix search over the active-tickers universe
         for the requested date. Use to power autocomplete UIs.
 
-        **Cost:** 1 credit per call. Counts toward your key's per-minute [rate limit](https://www.skylit.ai/docs/api-reference/rate-limits-and-retries).
+        **Cost:** free (no credits).
       parameters:
         - in: query
           name: q
@@ -2079,7 +2089,7 @@ paths:
     get:
       summary: Intraday chart bars for a ticker
       operationId: getUnderlyingChart
-      x-credits: 3
+      x-credits: 1
       tags: [Underlying]
       description: |
         Returns time-bucketed bars aggregating options activity for the
@@ -2088,7 +2098,7 @@ paths:
         boundary. Backed by the same intraday rollup tables that power
         the chart modal in the Skylit UI.
 
-        **Cost:** 3 credits per started 30 days of `interval`. Counts toward your key's per-minute [rate limit](https://www.skylit.ai/docs/api-reference/rate-limits-and-retries).
+        **Cost:** 1 credit per started 30 days of `interval`. Counts toward your key's per-minute [rate limit](https://www.skylit.ai/docs/api-reference/rate-limits-and-retries).
       parameters:
         - $ref: "#/components/parameters/Ticker"
         - in: query
@@ -2097,7 +2107,7 @@ paths:
           description: |
             Trailing window covered by the bars (e.g. `1D`, `7D`, `30D`).
             At most `30D` with an intraday bucket, `365D` with `1d`/`1w`.
-            Priced by range: 3 credits per started 30 days.
+            Priced by range: 1 credit per started 30 days.
             N counts **trading days** (weekends and market holidays are
             skipped), ending with the current or latest session.
           schema: { type: string, example: "1D" }
@@ -3031,14 +3041,14 @@ paths:
     get:
       summary: Intraday chart bars for a contract
       operationId: getContractChart
-      x-credits: 3
+      x-credits: 1
       tags: [Contract]
       description: |
         Time-bucketed bars for a single contract — granular bid/mid/ask
         execution split, premium and volume per side, daily cumulative
         totals, VWAP, and (when available) IV and 30D average baselines.
 
-        **Cost:** 3 credits per started 30 days of `interval`. Counts toward your key's per-minute [rate limit](https://www.skylit.ai/docs/api-reference/rate-limits-and-retries).
+        **Cost:** 1 credit per started 30 days of `interval`. Counts toward your key's per-minute [rate limit](https://www.skylit.ai/docs/api-reference/rate-limits-and-retries).
       parameters:
         - $ref: "#/components/parameters/OptionSymbol"
         - in: query
@@ -3046,7 +3056,7 @@ paths:
           required: true
           description: |
             Trailing window — `{N}D` where N is 1–365 (e.g. `1D`, `7D`).
-            At most `30D` with an intraday bucket. Priced by range: 3 credits
+            At most `30D` with an intraday bucket. Priced by range: 1 credit
             per started 30 days.
             N counts **trading days** (weekends and market holidays are
             skipped), ending with the current or latest session.
@@ -4697,7 +4707,9 @@ components:
       required:
         [timestamp, timestampEnd, bullishPremium, bearishPremium, neutralPremium,
          netPremium, bullishVolume, bearishVolume, vwf, sdf, fir,
-         tradeCount, sweepCount, netPremiumCumulative]
+         tradeCount, sweepCount, netPremiumCumulative,
+         callPremium, callBullishPremium, callBearishPremium,
+         putPremium, putBullishPremium, putBearishPremium]
       properties:
         timestamp: { type: integer, description: Unix seconds (bucket start). }
         timestampEnd: { type: integer, description: Unix seconds (bucket end). }
@@ -4713,6 +4725,24 @@ components:
         tradeCount: { type: integer, minimum: 0 }
         sweepCount: { type: integer, minimum: 0 }
         netPremiumCumulative: { type: number }
+        callPremium:
+          type: number
+          description: Premium of call trades in the bucket (bullish, bearish and neutral).
+        callBullishPremium:
+          type: number
+          description: Call premium classified bullish (calls bought).
+        callBearishPremium:
+          type: number
+          description: Call premium classified bearish (calls sold).
+        putPremium:
+          type: number
+          description: Premium of put trades in the bucket (bullish, bearish and neutral).
+        putBullishPremium:
+          type: number
+          description: Put premium classified bullish (puts sold).
+        putBearishPremium:
+          type: number
+          description: Put premium classified bearish (puts bought).
 
     FlowTideResponse:
       type: object

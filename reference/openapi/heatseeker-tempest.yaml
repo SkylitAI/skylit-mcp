@@ -174,6 +174,8 @@ tags:
       ratios, z-scores, ranks and percent moves. Option prices and price
       levels read from option quotes (contract mids, straddle prices or moves,
       forwards, the VIX-forward curve) are not part of any /v1/vol response.
+  - name: Economic calendar
+    description: Scheduled US economic releases and a free news-blackout check. In preview.
   - name: Meta
 
 paths:
@@ -1502,6 +1504,74 @@ paths:
           content:
             application/json:
               schema: { type: object }
+  /v1/calendar/economic:
+    get:
+      operationId: listEconomicCalendar
+      x-credits: 1
+      summary: Scheduled economic releases (CPI, NFP, FOMC…)
+      tags: [Economic calendar]
+      description: |
+        US scheduled economic releases for a window of up to 15 calendar days (`to` at most 14 days after `from`): agency release schedules plus
+        publisher-rule dates such as ISM, Conference Board, University of Michigan and jobless claims
+        (`approx: true` where the date follows a publisher's rule rather than a published schedule).
+        Every instant is UTC (`at`); `timeEt` is the US/Eastern clock for display. `at` is null when no
+        time has been announced. `impact` is high, medium or low. `actual`, `forecast` and `previous`
+        are null for now. `meta.coverage.through` is the last date the calendar covers; past it,
+        `meta.truncated` is true and nothing is implied about what is scheduled. Costs 1 credit.
+        In preview: `403 not_entitled` until enabled for your account (refunded).
+      parameters:
+        - { name: from, in: query, schema: { type: string }, description: "First US/Eastern date, YYYY-MM-DD (or an RFC 3339 instant). Default today." }
+        - { name: to, in: query, schema: { type: string }, description: "Last date, at most 14 days after `from`. Default `from` + 6 days." }
+        - { name: impact, in: query, schema: { type: string, example: "high,medium" }, description: "Comma list of high, medium, low. Default all." }
+        - { name: country, in: query, schema: { type: string, example: "US" }, description: "Comma list of ISO 3166-1 alpha-2 codes. Default every covered country." }
+        - { name: include_untimed, in: query, schema: { type: boolean, default: true }, description: "false drops releases with no announced time." }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EconCalendarResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/PaymentRequired" }
+        "403": { $ref: "#/components/responses/EconForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/EconUnavailable" }
+  /v1/calendar/economic/blackout:
+    get:
+      operationId: getEconomicBlackout
+      x-credits: 0
+      summary: Is this moment inside a news blackout? (free)
+      tags: [Economic calendar]
+      description: |
+        Whether `at` falls inside a no-trade window around a scheduled release: `before_min` before to
+        `after_min` after each matching release, with overlapping windows merged. `blocked` is true,
+        false, or null when the calendar cannot vouch for the answer (`warnings` says why:
+        `no_coverage`, `untimed_event_today`, `clear_unknown`, `stale_schedule`). `clearAt` is when the
+        current window ends; `next` is the next window. The applied window is echoed in `window`.
+        `meta.truncated` is true when there is no `next` window within the published coverage; it does
+        not mean the answer itself is incomplete.
+        For the next high-impact release, call with `before_min=0&after_min=0`. Free.
+        In preview: `403 not_entitled` until enabled for your account.
+      parameters:
+        - { name: at, in: query, schema: { type: string, format: date-time }, description: "RFC 3339 instant. Default now. From the start of yesterday (US/Eastern) to 14 days ahead." }
+        - { name: before_min, in: query, schema: { type: integer, minimum: 0, maximum: 240, default: 10 } }
+        - { name: after_min, in: query, schema: { type: integer, minimum: 0, maximum: 240, default: 5 } }
+        - { name: impact, in: query, schema: { type: string, default: "high" }, description: "Comma list of high, medium, low." }
+        - { name: country, in: query, schema: { type: string, default: "US" }, description: "Comma list of ISO 3166-1 alpha-2 codes." }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EconBlackoutResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EconForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/EconUnavailable" }
 
 components:
   securitySchemes:
@@ -1990,6 +2060,97 @@ components:
             symbols: { type: array, items: { $ref: "#/components/schemas/VolSymbol" } }
             missing: { type: array, items: { $ref: "#/components/schemas/VolMissing" } }
         meta: { $ref: "#/components/schemas/VolMeta" }
+    EconCoverage:
+      type: object
+      required: [through, countries]
+      properties:
+        through: { type: string, format: date, nullable: true, description: "Last US/Eastern date the calendar covers; null when nothing is published." }
+        countries: { type: array, items: { type: string }, description: "ISO 3166-1 alpha-2 codes covered." }
+    EconMeta:
+      type: object
+      required: [asOf, fresh, staleSources, coverage, truncated, now]
+      properties:
+        asOf: { type: string, format: date-time, nullable: true, description: "When the schedule was last confirmed." }
+        fresh: { type: boolean, description: "False when the published schedule is older than expected." }
+        staleSources: { type: integer, description: "Sources whose schedule is out of date." }
+        coverage: { $ref: "#/components/schemas/EconCoverage" }
+        truncated: { type: boolean, description: "Calendar: the window runs past `coverage.through`. Blackout: no `next` window within the published coverage (it does not mean the answer is incomplete)." }
+        now: { type: string, format: date-time }
+        attribution: { $ref: "#/components/schemas/Attribution" }
+    EconRow:
+      type: object
+      required: [id, date, at, timeEt, precision, approx, title, kind, speaker, impact, tone, country, currency, state, actual, forecast, previous, releaseCode]
+      properties:
+        id: { type: string }
+        date: { type: string, format: date, description: "US/Eastern date." }
+        at: { type: string, format: date-time, nullable: true, description: "UTC instant; null when no time has been announced." }
+        timeEt: { type: string, nullable: true, description: "US/Eastern clock time for display." }
+        precision: { type: string, description: "How precisely the time is known." }
+        approx: { type: boolean, description: "The date follows a publisher's rule rather than a published schedule." }
+        title: { type: string }
+        kind: { type: string }
+        speaker: { type: string, nullable: true }
+        impact: { type: string, enum: [high, medium, low] }
+        tone: { type: string }
+        country: { type: string, description: "ISO 3166-1 alpha-2." }
+        currency: { type: string }
+        state: { type: string, enum: [upcoming, passed, untimed] }
+        actual: { type: string, nullable: true, description: "Null for now." }
+        forecast: { type: string, nullable: true, description: "Null for now." }
+        previous: { type: string, nullable: true, description: "Null for now." }
+        releaseCode: { type: string }
+        status: { type: string, description: "Present only when not the default, for example `postponed`." }
+    EconCalendarResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/EconRow" } }
+        meta: { $ref: "#/components/schemas/EconMeta" }
+    EconWindow:
+      type: object
+      required: [title, id, impact, country, at, timeEt, blockFrom, blockUntil]
+      properties:
+        title: { type: string }
+        id: { type: string }
+        impact: { type: string, enum: [high, medium, low] }
+        country: { type: string }
+        at: { type: string, format: date-time }
+        timeEt: { type: string, nullable: true }
+        blockFrom: { type: string, format: date-time }
+        blockUntil: { type: string, format: date-time }
+    EconBlackoutResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: object
+          required: [blocked, window, at, windows, clearAt, next, untimed, warnings]
+          properties:
+            blocked: { type: boolean, nullable: true, description: "True, false, or null when the calendar cannot vouch for the answer (see `warnings`)." }
+            window:
+              type: object
+              required: [beforeMin, afterMin, impact, country]
+              properties:
+                beforeMin: { type: integer }
+                afterMin: { type: integer }
+                impact: { type: array, items: { type: string } }
+                country: { type: array, items: { type: string } }
+            at: { type: string, format: date-time }
+            windows: { type: array, items: { $ref: "#/components/schemas/EconWindow" }, description: "Releases whose merged window covers `at`." }
+            clearAt: { type: string, format: date-time, nullable: true, description: "When the current window ends." }
+            next: { allOf: [{ $ref: "#/components/schemas/EconWindow" }], nullable: true }
+            untimed:
+              type: array
+              items:
+                type: object
+                required: [title, id, date, precision]
+                properties:
+                  title: { type: string }
+                  id: { type: string }
+                  date: { type: string, format: date }
+                  precision: { type: string }
+            warnings: { type: array, items: { type: string, enum: [no_coverage, untimed_event_today, clear_unknown, stale_schedule] } }
+        meta: { $ref: "#/components/schemas/EconMeta" }
     VolObjectResponse:
       type: object
       required: [data, meta]
@@ -2186,6 +2347,11 @@ components:
       description: Per-minute rate limit exceeded.
       headers: { Retry-After: { schema: { type: integer } } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    InternalError:
+      description: Unexpected server error (`internal_error`). Refunded; safe to retry with exponential backoff.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Unavailable:
       description: Heatmap data is temporarily unavailable.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -2196,6 +2362,14 @@ components:
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     VolUnavailable:
       description: Tempest data is loading (`warming_up`, with `Retry-After`) or not configured (`unavailable`). Refunded.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    EconForbidden:
+      description: |
+        As `Forbidden`, or `not_entitled`: the economic calendar is in preview and
+        not enabled for this account. Refunded.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    EconUnavailable:
+      description: The economic calendar is loading (`warming_up`, with `Retry-After`) or not configured (`unavailable`). Refunded.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     GatewayTimeout:
       description: |

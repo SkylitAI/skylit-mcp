@@ -47,7 +47,7 @@ Find valid symbols and the active universe before calling analytics tools.
 
 | Tool | Returns | Arguments | Endpoint | Credits |
 | --- | --- | --- | --- | --: |
-| `flow_search` | Search underlyings by ticker fragment | **`q`**, `limit` | `GET /v1/underlying/search` | 1 |
+| `flow_search` | Search underlyings by ticker fragment | **`q`**, `limit` | `GET /v1/underlying/search` | 0 |
 | `list_active_underlyings` | Every underlying that traded options on a date, ranked by premium | `date`, `limit`, `min_premium`, `min_volume` | `GET /v1/underlying` | 1 |
 | `expirations` | Available expiration dates for an underlying, with contract counts | **`ticker`**, `date` | `GET /v1/underlying/{ticker}/expirations` | 1 |
 
@@ -75,7 +75,7 @@ Scored options flow for a ticker or a single trade.
 | Tool | Returns | Arguments | Endpoint | Credits |
 | --- | --- | --- | --- | --: |
 | `flow_strikes` | Top-N strikes by net/total premium with bull/bear split + OI context | **`ticker`**, **`start_time`**, **`end_time`**, `min_premium`, `order_by`, `right`, `top_n` | `GET /v1/flow/{ticker}/strikes` | 3 |
-| `flow_tide` | Bucketed bullish vs bearish premium with cumulative net premium | **`ticker`**, **`start_time`**, **`end_time`**, `bucket`, `min_premium`, `option_type` | `GET /v1/flow/{ticker}/tide` | 3 |
+| `flow_tide` | Bucketed bullish vs bearish premium with cumulative net premium and call/put split | **`ticker`**, **`start_time`**, **`end_time`**, `bucket`, `min_premium`, `option_type` | `GET /v1/flow/{ticker}/tide` | 2 |
 | `by_strike` | Strike-level distribution of a day's flow, optionally by DTE band | **`ticker`**, `date`, `dte_filter`, `interval` | `GET /v1/underlying/{ticker}/by-strike` | 3 |
 
 ## Screeners
@@ -119,8 +119,8 @@ Single-day and weekly top lists, plus unusual-activity scanners.
 | Tool | Returns | Arguments | Endpoint | Credits |
 | --- | --- | --- | --- | --: |
 | `option_chain` | Full chain at an expiration (per-strike call/put volume, OI, premium) | **`ticker`**, **`expiration`**, `date`, `min_volume` | `GET /v1/underlying/{ticker}/chain` | 3 |
-| `underlying_chart` | Intraday OHLC-style bars for an underlying | **`ticker`**, **`interval`**, **`bucket`** | `GET /v1/underlying/{ticker}/chart` | 3 |
-| `contract_chart` | Intraday OHLC-style bars for a single contract | **`symbol`**, **`interval`**, **`bucket`** | `GET /v1/contract/{symbol}/chart` | 3 |
+| `underlying_chart` | Intraday OHLC-style bars for an underlying | **`ticker`**, **`interval`**, **`bucket`** | `GET /v1/underlying/{ticker}/chart` | 1 |
+| `contract_chart` | Intraday OHLC-style bars for a single contract | **`symbol`**, **`interval`**, **`bucket`** | `GET /v1/contract/{symbol}/chart` | 1 |
 | `underlying_rvol` | Relative-volume bars for an underlying (`format=summary` for stats only) | **`ticker`**, `avg_period`, `bucket`, `date`, `format`, `interval`, `limit`, `order`, `order_by` | `GET /v1/underlying/{ticker}/rvol` | 1 |
 | `contract_rvol` | Relative-volume bars for a single contract | **`symbol`**, `avg_period`, `bucket`, `date`, `format`, `interval`, `limit`, `order`, `order_by` | `GET /v1/contract/{symbol}/rvol` | 1 |
 | `flux_field` | Flux Field level with its inner, outer and extreme bands for an underlying (latest 100 points unless `limit` is set) | **`ticker`**, `resolution`, `interval`, `anchor`, `date`, `limit` | `GET /v1/underlying/{ticker}/flux-field` | 1 |
@@ -179,9 +179,18 @@ Tempest's precomputed volatility modules for the symbols it covers. Tempest acce
 | `tempest_status` | When Tempest last computed, the session it belongs to, whether it is serving the frozen close, market state and coverage counts | none | `GET /v1/vol/status` | 0 |
 | `tempest_symbols` | Every symbol Tempest covers, with its latest asOf and last stored daily session | none | `GET /v1/vol/symbols` | 0 |
 
+## Economic calendar
+
+Scheduled US economic releases and news-blackout checks (in preview; returns `not_entitled` until enabled for your account, refunded).
+
+| Tool | Returns | Arguments | Endpoint | Credits |
+| --- | --- | --- | --- | --: |
+| `economic_calendar` | Scheduled economic releases (CPI, NFP, FOMC, ISM, jobless claims…) for up to 15 days, with UTC instant, Eastern time and impact level | `country`, `from`, `impact`, `include_untimed`, `to` | `GET /v1/calendar/economic` | 1 |
+| `econ_blackout` | Whether a moment falls inside a no-trade window around a scheduled release (`blocked`, `clearAt`, `next`; defaults: 10 min before, 5 after, high impact, US) | `after_min`, `at`, `before_min`, `country`, `impact` | `GET /v1/calendar/economic/blackout` | 0 |
+
 ## Nexus: your own simulated trading journal
 
-Read-only tools over your **own** Nexus journal, ports, setups, ranks and futures accounts, read with your key and visible only to you. They call the [Nexus Trades API](https://www.skylit.ai/docs/nexus-trades/journal-api) on `app.skylit.ai` (not `api.skylit.ai`), never debit credits, and are limited by Nexus to about 120 reads a minute per key. They never place, change or close a trade, a spread or a port, and never write a note, a setup or a tag. Each journal tool in the first table takes `account` (`main`, the default, or `agent` for your bot) and `port`. Money is US dollars (US cents in the futures journal); a missing value means not measured, never 0.
+Read-only tools over your **own** Nexus journal, ports, setups, ranks and futures accounts, read with your key and visible only to you. See [Nexus MCP](https://www.skylit.ai/docs/nexus-mcp/overview) for setup guides and [Flex Studio MCP](https://www.skylit.ai/docs/nexus-mcp/studio) for the separate `POST /api/nexus/studio/mcp` server (verified trade recaps, flex cards, and `/s/<id>` share links). These tools call the [Nexus Trades API](https://www.skylit.ai/docs/nexus-trades/journal-api) on `app.skylit.ai` (not `api.skylit.ai`), never debit credits, and are limited by Nexus to about 120 reads a minute per key. They never place, change or close a trade, a spread or a port, and never write a note, a setup or a tag. Each journal tool in the first table takes `account` (`main`, the default, or `agent` for your bot) and `port`. Money is US dollars (US cents in the futures journal); a missing value means not measured, never 0.
 
 ### Journal, trades, spreads and setups
 

@@ -1,13 +1,13 @@
 {
   "server": "https://mcp.skylit.ai/mcp",
-  "count": 103,
+  "count": 105,
   "tools": [
     {
       "name": "flow_search",
       "section": "Discovery",
       "returns": "Search underlyings by ticker fragment",
       "endpoint": "GET /v1/underlying/search",
-      "credits": "1"
+      "credits": "0"
     },
     {
       "name": "list_active_underlyings",
@@ -82,9 +82,9 @@
     {
       "name": "flow_tide",
       "section": "Strike & tide concentration",
-      "returns": "Bucketed bullish vs bearish premium with cumulative net premium",
+      "returns": "Bucketed bullish vs bearish premium with cumulative net premium and call/put split",
       "endpoint": "GET /v1/flow/{ticker}/tide",
-      "credits": "3"
+      "credits": "2"
     },
     {
       "name": "by_strike",
@@ -238,14 +238,14 @@
       "section": "Chains, charts & RVOL",
       "returns": "Intraday OHLC-style bars for an underlying",
       "endpoint": "GET /v1/underlying/{ticker}/chart",
-      "credits": "3"
+      "credits": "1"
     },
     {
       "name": "contract_chart",
       "section": "Chains, charts & RVOL",
       "returns": "Intraday OHLC-style bars for a single contract",
       "endpoint": "GET /v1/contract/{symbol}/chart",
-      "credits": "3"
+      "credits": "1"
     },
     {
       "name": "underlying_rvol",
@@ -441,6 +441,20 @@
       "section": "Tempest \u2014 volatility suite",
       "returns": "Every symbol Tempest covers, with its latest asOf and last stored daily session",
       "endpoint": "GET /v1/vol/symbols",
+      "credits": "0"
+    },
+    {
+      "name": "economic_calendar",
+      "section": "Economic calendar",
+      "returns": "Scheduled economic releases (CPI, NFP, FOMC, ISM, jobless claims\u2026) for up to 15 days, with UTC instant, Eastern time and impact level",
+      "endpoint": "GET /v1/calendar/economic",
+      "credits": "1"
+    },
+    {
+      "name": "econ_blackout",
+      "section": "Economic calendar",
+      "returns": "Whether a moment falls inside a no-trade window around a scheduled release (`blocked`, `clearAt`, `next`; defaults: 10 min before, 5 after, high impact, US)",
+      "endpoint": "GET /v1/calendar/economic/blackout",
       "credits": "0"
     },
     {
