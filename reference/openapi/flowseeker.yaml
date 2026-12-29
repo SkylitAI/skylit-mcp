@@ -1299,7 +1299,7 @@ paths:
         components for one or more trailing timeframes (intraday or
         multi-day). Optional moneyness breakdown, optional time-decay
         weighting, and a comparative trend block contrasting short- vs
-        long-horizon sentiment. Reference: PRD Section 8.
+        long-horizon sentiment.
 
         **Cost:** 3 credits per started 30 days of summed window length (`all` = 15 credits). Counts toward your key's per-minute [rate limit](https://www.skylit.ai/docs/api-reference/rate-limits-and-retries).
       parameters:
@@ -1531,7 +1531,6 @@ paths:
         selling pressure (`askRatio`, `bidRatio`, `midRatio`,
         `aggressionRatio`), call/put balance, and ATM/OTM concentration.
         Returns a `bias`, `aggression`, and `confidence` interpretation.
-        Reference: PRD Sections 12.3 and 14.
 
         **Cost:** 1 credit per call. Counts toward your key's per-minute [rate limit](https://www.skylit.ai/docs/api-reference/rate-limits-and-retries).
       parameters:
@@ -3559,6 +3558,9 @@ paths:
         range (`group_by=ticker`). Without `tickers` it ranks every name.
         Defaults to today (ET); ranges up to 366 days.
 
+        A row's `date` is the US/Eastern calendar day of its prints, from 4:00 AM
+        to 8:00 PM ET, so late prints count on the day they traded.
+
         Each row also carries FINRA's Reg SHO short volume for the same ticker
         and days: short-sale volume over all off-exchange volume FINRA
         reported, not only the prints counted here. FINRA posts each day
@@ -4450,7 +4452,7 @@ components:
 
     FlowTradeScores:
       type: object
-      description: Per-trade scoring outputs (PRD Section 10).
+      description: Per-trade scoring outputs.
       required:
         [flowScore, flowScoreInterpretation, flowBonus, flowBonusInterpretation,
          baseDirection, convictionMultiplier]
@@ -4473,10 +4475,10 @@ components:
           example: high_conviction
         baseDirection:
           type: integer
-          description: Pre-conviction directional score (-100..+100).
+          description: Directional reading before conviction (-100..+100).
         convictionMultiplier:
           type: number
-          description: Multiplier applied to base direction to yield `flowScore`.
+          description: How strongly conviction shaped the trade's `flowScore`.
 
     ClusterInfo:
       type: object
@@ -4841,10 +4843,9 @@ components:
         trend:
           type: string
           description: |
-            `ACCELERATING_BULLISH` / `ACCELERATING_BEARISH` when the 5-minute
-            FIR is strong, pulling away from the 1-hour window and at least
-            1.5σ from baseline; `BULLISH` / `BEARISH` for sustained
-            directional flow; otherwise `NEUTRAL`.
+            `ACCELERATING_BULLISH` / `ACCELERATING_BEARISH` when short-term
+            flow is unusually one-sided and picking up; `BULLISH` / `BEARISH`
+            for sustained directional flow; otherwise `NEUTRAL`.
           enum: [ACCELERATING_BULLISH, ACCELERATING_BEARISH, BULLISH, BEARISH, NEUTRAL]
         interpretation:
           type: string
@@ -5247,13 +5248,13 @@ components:
       properties:
         vwf:
           type: number
-          description: "Volume-Weighted Flow: Σ(premium × flowScore) / Σ(premium)"
+          description: Volume-Weighted Flow (-100..+100).
         sdf:
           type: number
           description: Sweep Dominance Factor.
         fir:
           type: number
-          description: "Flow Imbalance Ratio: (bullish − bearish) / total directional × 100"
+          description: Flow Imbalance Ratio (-100..+100).
         bullishPremium: { type: number }
         bearishPremium: { type: number }
         sweepPremium: { type: number }
@@ -5268,7 +5269,7 @@ components:
           type: integer
           minimum: -100
           maximum: 100
-          description: 0.4×VWF + 0.35×SDF + 0.25×FIR (clamped to ±100).
+          description: Skylit's composite directional score (-100..+100).
         direction:
           type: string
           enum: [strong_bullish, bullish, neutral, bearish, strong_bearish]

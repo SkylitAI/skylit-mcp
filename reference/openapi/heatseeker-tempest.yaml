@@ -2369,7 +2369,7 @@ components:
         not enabled for this account. Refunded.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     EconUnavailable:
-      description: The economic calendar is loading (`warming_up`, with `Retry-After`) or not configured (`unavailable`). Refunded.
+      description: The economic calendar is loading (`warming_up`, with `Retry-After`). Refunded.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     GatewayTimeout:
       description: |

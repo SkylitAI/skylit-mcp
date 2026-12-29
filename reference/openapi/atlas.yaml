@@ -31,10 +31,23 @@ info:
     | `/v1/orbs`     | 1    |
     | `/v1/search`   | 1    |
     | `/v1/symbols`  | 1    |
+    | `/v1/contracts` | 1   |
+    | `/v1/rolls`    | 1    |
+    | `/v1/settlement` | 1  |
+    | `/v1/cpr/last-trade` | 1 |
+    | `/v1/indicators/session-levels` | 1 |
+    | `/v1/indicators/footprint` | 3 |
+    | `/v1/indicators/timmy-trades` | 3 |
     | `/v1/config`   | 0    |
     | `/v1/time`     | 0    |
     | `/v1/openapi.json` | 0 |
     | `/v1/stream/bars` | 1 per symbol to connect, then 1 per symbol per minute open |
+
+    The futures routes (`/v1/contracts`, `/v1/rolls`, `/v1/settlement`,
+    `/v1/cpr/last-trade` and `/v1/indicators/*`) are off for every account by
+    default. Each needs two per-account grants, `atlas.futures = 1` and
+    `atlas.futuresIndicators = 1`; without both it answers `403`
+    `not_entitled` before metering.
 
     New customers are seeded with 5,000 credits. Out of credits → `402`
     `insufficient_credits`; a suspended account → `403`
@@ -49,6 +62,10 @@ info:
     metering carries `X-Credits-Remaining: <balance>`; if it then fails with
     any `4xx` or `5xx` it is refunded, and that header reflects the refund once
     applied; if the refund write fails, it shows the charged balance.
+    When a `/v1/history` range reaches recent dates and live data for the symbol
+    is confirmed not ready, the page is marked `partial: true` and refunded the
+    same way: retry it after a few seconds. `partial: true` alone does not mean
+    a refund: a page that is partial for another reason is charged.
     An unknown `/v1` path is `404` `not_found`.
     A method other than GET is `405` `method_not_allowed`, refused before
     metering and not charged (HEAD is also accepted).
@@ -71,9 +88,9 @@ info:
 
     A window **wider than the cap is rejected with `400`**, carrying the two
     numbers a client needs to react (`requested_days`, `max_days`). It is never
-    silently shortened — a short `{ "s": "ok" }` always means the data ends
-    there, never that your range was clipped. Page through anything wider in
-    windows of `max_days` or fewer.
+    silently shortened. A page with `partial: true` may be missing bars: retry
+    the same window before concluding that the data ends there. Page through
+    anything wider in windows of `max_days` or fewer.
 
     A rejected `400` is refunded, like every failed call (any `4xx` or `5xx`
     that reached metering): its `X-Credits-Remaining` shows the refund once
@@ -116,6 +133,8 @@ tags:
     description: Live OHLCV bars over Server-Sent Events.
   - name: Symbols
     description: Symbol search and resolution.
+  - name: Futures
+    description: Futures contracts, rolls, settlements and indicators (per-account grant).
   - name: Meta
     description: Datafeed configuration and server time (free).
 
@@ -133,7 +152,9 @@ paths:
         holds no bars the response is a `200` with `{ "s": "no_data" }` (plus
         `nextTime` pointing at the nearest earlier bar when one exists), per the
         UDF contract. Equity bars also carry sided-volume columns (`bv`/`sv`/`uv`
-        = buy / sell / unclassified) where available.
+        = buy / sell / unclassified) where available. The optional `vt` column
+        gives total volume for every row, falling back to `v` where needed.
+        It is never sent on the Free API plan. The sides still reconcile to `v`.
 
         ## Request-window limit
 
@@ -149,9 +170,9 @@ paths:
 
         A window **wider than the cap is rejected with `400`**, carrying the two
         numbers a client needs to react (`requested_days`, `max_days`). It is
-        never silently shortened — a short `{ "s": "ok" }` always means the data
-        ends there, never that your range was clipped. Page through anything
-        wider in windows of `max_days` or fewer.
+        never silently shortened. A page with `partial: true` may be missing
+        bars: retry the same window before concluding that the data ends there.
+        Page through anything wider in windows of `max_days` or fewer.
 
         A rejected `400` is refunded (failed calls are free); the credit header
         reflects the refund once applied, or the charged balance if the refund
@@ -161,8 +182,8 @@ paths:
         would rather read the feed's capabilities first.
 
         Cache-Control tracks data freshness: today `max-age=2`, the prior
-        session `max-age=60`, older complete days `immutable`. A `400` is
-        `no-store`.
+        session `max-age=60`, older complete days `immutable`. A `400`, and a
+        page refunded because live data was not ready, is `no-store`.
       parameters:
         - $ref: "#/components/parameters/Symbol"
         - name: resolution
@@ -215,8 +236,12 @@ paths:
           in: query
           required: false
           description: |
-            Include extended-hours (pre / post-market) bars. Default is regular
-            trading hours only (09:30–16:00 ET).
+            Include intraday bars outside regular hours: pre-market,
+            post-market and, for stocks and ETFs, overnight (21:00–04:00 ET).
+            Overnight bars start with the 2026-12-07 session, which opened at
+            21:00 ET on 2026-12-06; indices have none. Default is regular
+            trading hours only (09:30–16:00 ET). `D` and `W` bars of stocks
+            and ETFs are the same with either value: regular hours only.
 
             Changed 2026-10-08: regular-hours bars on the 1-hour tier are
             stamped on the half hour (09:30 … 15:30 ET), 30 minutes later than
@@ -343,8 +368,10 @@ paths:
         Today, future dates, weekends and holidays are refused before charging.
         Only the parameters listed below are accepted. `v` and `_t` are accepted
         and ignored cache-busters. Any other parameter is a `400`
-        `invalid_parameter` before metering. Derived overlays and snapshots
-        are not available on this route.
+        `invalid_parameter` before metering. Snapshots are not available on
+        this route. Derived futures orbs (`include_derived=true` on a futures
+        symbol such as `ES1`) need both `atlas.orbs = 1` and
+        `atlas.futures = 1`.
       parameters:
         - name: symbol
           in: query
@@ -393,8 +420,16 @@ paths:
           schema: { type: integer, format: int64 }
         - name: derived_ratio
           in: query
-          description: Accepted for replay compatibility; no derived overlays are requested.
+          description: How derived futures orbs are scaled when `include_derived=true`; otherwise accepted and unused.
           schema: { type: string, enum: [minute, latest], default: minute }
+        - name: include_derived
+          in: query
+          description: |
+            Futures symbols only (for example `ES1`): include the orbs derived
+            from the futures root's GEX sources. Exactly `true` or `false`;
+            any other value is a `400` `invalid_parameter` before metering.
+            Needs `atlas.futures = 1` as well as `atlas.orbs = 1`.
+          schema: { type: boolean, default: false }
         - name: v
           in: query
           schema: { type: string }
@@ -485,22 +520,27 @@ paths:
         | Event | `id:` | Payload |
         |---|---|---|
         | `connected` | no | `{symbols, resolution, creditsRemaining, creditsPerMinute, maxDurationSeconds}` |
-        | `bar` | yes | `{symbol, resolution, t, o, h, l, c, v, bv, sv, uv, coalesced}`. On connect: the two latest bars per symbol; then every new bar and every change to the latest one. |
+        | `bar` | yes | `{symbol, resolution, t, o, h, l, c, v, bv, sv, uv, coalesced}`, plus optional `vt` for total volume (never on the Free API plan). On connect: the two latest bars per symbol; then every new bar and every change to the two latest ones. |
         | `stale` | no | `{symbol, reason: "upstream_unavailable" \| "snapshot_failed" \| "missed_updates", message}`: this server cannot confirm the symbol's bars are current (its live feed connection is down, the initial snapshot could not be read, or updates stopped arriving). Bar events resume after `fresh`. |
         | `fresh` | no | `{symbol}`: the symbol is current again after `stale`. |
-        | `symbol_unavailable` | no | `{symbol, reason: "no_live_bars", message}`: no bars yet in the symbol's current session (for example before the pre-market open). |
+        | `symbol_unavailable` | no | `{symbol, reason: "no_live_bars", message}`: no bars yet in the symbol's current session (for example before a stock's overnight open at 21:00 ET). |
         | `gap` | no | `{symbol, from, to, message}`: on resume, bars in `[from, to)` are not replayed; fetch them from `/v1/history`. |
         | `credits` | no | `{remaining, charged}` after each per-minute debit. |
-        | `closed` | no | `{reason}`; the stream ends. `insufficient_credits`, `monthly_cap_reached`, `account_suspended`, `key_revoked` (an API key on the account was revoked after this stream opened), `credit_check_failed`, `api_paused`, `account_blocked`, `stream_disabled` (streaming was turned off for the account), `stream_error`. |
+        | `closed` | no | `{reason}`; the stream ends. `insufficient_credits`, `monthly_cap_reached`, `account_suspended`, `key_revoked` (an API key on the account was revoked after this stream opened), `credit_check_failed`, `api_paused`, `account_blocked`, `stream_disabled` (streaming was turned off for the account), `not_entitled` (Atlas, or futures for a streamed futures symbol, was taken off the account after this stream opened; checked each minute), `stream_error`. |
         | `reconnect` | yes | `{reason: "max_duration" \| "server_shutdown"}`; the stream ends. Reconnect with `Last-Event-ID`. |
         | `: ping` | no | SSE comment every 15 s so idle proxies keep the connection. |
 
         **Bars.** `t` is the bar's open time (Unix seconds, UTC), aligned to
-        `resolution` like `/v1/history`. A bar is re-sent whenever it changes;
-        a bar is final once a bar with a later `t` has been sent for that
-        symbol. Bars are the extended-hours session (the live feed has no
-        regular-hours filter). Freshness: the stream follows the same live bar
-        feed as the Skylit app's charts. The in-progress bar updates about once
+        `resolution` like `/v1/history`. The two latest bars of a symbol are
+        re-sent whenever they change, so store bars by `t` and replace. A bar's
+        final values usually arrive just after the first `bar` of the next one,
+        so an event can carry an earlier `t` than the event before it. Older
+        bars are not re-sent; `/v1/history` has any later correction. Bars
+        cover the same hours as `/v1/history?extended=true`, overnight
+        (21:00–04:00 ET) included for stocks and ETFs: the live feed has no
+        regular-hours filter.
+        Freshness: the stream follows the same live bar feed as the Skylit
+        app's charts. The in-progress bar updates about once
         a second while the symbol trades, and each minute's final values
         follow when it closes.
 
@@ -684,7 +724,7 @@ paths:
         `/v1/history` builds every one of them server-side, so request the bar
         size you want directly.
 
-        `session` is `"0400-2000"` for every symbol. With `/v1/history?extended=false` (the default), intraday bars anchor at the 09:30 ET open (`240` → 09:30, 13:30), not at `session`; with `extended=true`, they are clock-aligned.
+        `session` is `"2000-2000"` for stocks and ETFs (a trading day runs from 20:00 ET the evening before; overnight bars start at 21:00 ET) and `"0400-2000"` for indices. With `/v1/history?extended=false` (the default), intraday bars anchor at the 09:30 ET open (`240` → 09:30, 13:30), not at `session`; with `extended=true`, they are clock-aligned.
       parameters:
         - $ref: "#/components/parameters/Symbol"
       responses:
@@ -702,7 +742,7 @@ paths:
                     name: SPY
                     description: SPY
                     type: stock
-                    session: "0400-2000"
+                    session: "2000-2000"
                     timezone: America/New_York
                     exchange: US Equities
                     minmov: 1
@@ -757,6 +797,395 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+
+  /v1/contracts:
+    get:
+      summary: Listed futures contracts for one root
+      operationId: getFuturesContracts
+      x-credits: 1
+      tags: [Futures]
+      description: |
+        The outright contracts Atlas carries for a futures root (for example
+        `ES`), with the same body as the app's contracts list. Off by default:
+        needs `atlas.futures = 1` and `atlas.futuresIndicators = 1` on the
+        account, otherwise `403` `not_entitled` before metering. A missing or
+        unknown root is a `400` `invalid_parameter`, never charged.
+        Responses are `Cache-Control: private`.
+      parameters:
+        - name: root
+          in: query
+          required: true
+          description: Futures root, any case (`ES`, `NQ`, `CL`, `GC`, ...).
+          schema: { type: string }
+          example: ES
+      responses:
+        "200":
+          description: The root's contracts.
+          headers:
+            X-Credits-Remaining: { $ref: "#/components/headers/CreditsRemaining" }
+          content:
+            application/json:
+              schema:
+                type: array
+                description: "Front contract first, then by expiration ascending. Empty when the root has no tradeable contracts."
+                items: { $ref: "#/components/schemas/ContractRow" }
+        "400": { $ref: "#/components/responses/FuturesInvalidParameter" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/InsufficientCredits" }
+        "403": { $ref: "#/components/responses/FuturesNotEntitled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+
+  /v1/rolls:
+    get:
+      summary: Roll history for a continuous futures symbol
+      operationId: getFuturesRolls
+      x-credits: 1
+      tags: [Futures]
+      description: |
+        Every recorded roll of a continuous futures symbol (`ES1`): when it
+        rolled, from and to which contract, and the price gap between them.
+        `version` changes whenever the roll set does. A non-continuous symbol
+        or a root with no recorded rolls answers `version: ""` and
+        `rolls: []`. Off by default: needs `atlas.futures = 1` and
+        `atlas.futuresIndicators = 1`, otherwise `403` `not_entitled` before
+        metering. Responses are `Cache-Control: private`.
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          description: Futures symbol, continuous (`ES1`) or outright (`ESZ26`).
+          schema: { type: string }
+          example: ES1
+      responses:
+        "200":
+          description: The roll set.
+          headers:
+            X-Credits-Remaining: { $ref: "#/components/headers/CreditsRemaining" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [s, symbol, version, rolls]
+                properties:
+                  s: { type: string, enum: [ok] }
+                  symbol: { type: string }
+                  version: { type: string }
+                  rolls:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        at: { type: integer, format: int64, description: "Roll time, Unix seconds." }
+                        from: { type: string, description: Contract rolled out of. }
+                        to: { type: string, description: Contract rolled into. }
+                        gap: { type: number, description: Price gap between the two contracts at the roll. }
+                        state: { type: string }
+        "400": { $ref: "#/components/responses/FuturesInvalidParameter" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/InsufficientCredits" }
+        "403": { $ref: "#/components/responses/FuturesNotEntitled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+
+  /v1/settlement:
+    get:
+      summary: Official daily settlement prices for a futures symbol
+      operationId: getFuturesSettlement
+      x-credits: 1
+      tags: [Futures]
+      description: |
+        Exchange daily settlement prices for each trading date in
+        `[from, to]` (inclusive UTC trading dates, at most 400 days), in
+        ascending date order. Dates without a settlement are left out;
+        `partial: true` means some due dates could not be served this time.
+        Off by default: needs `atlas.futures = 1` and
+        `atlas.futuresIndicators = 1`, otherwise `403` `not_entitled` before
+        metering. Responses are `Cache-Control: private`.
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          description: Futures symbol, continuous (`ES1`) or outright (`ESZ26`).
+          schema: { type: string }
+          example: ES1
+        - $ref: "#/components/parameters/FuturesFrom"
+        - $ref: "#/components/parameters/FuturesTo"
+      responses:
+        "200":
+          description: 'Settlement prices, or `{ "s": "no_data" }`.'
+          headers:
+            X-Credits-Remaining: { $ref: "#/components/headers/CreditsRemaining" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [s]
+                properties:
+                  s: { type: string, enum: [ok, no_data] }
+                  symbol: { type: string }
+                  partial: { type: boolean }
+                  settlements:
+                    type: array
+                    items:
+                      type: object
+                      required: [date, price]
+                      properties:
+                        date: { type: string, format: date }
+                        price: { type: number }
+        "400": { $ref: "#/components/responses/FuturesInvalidParameter" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/InsufficientCredits" }
+        "403": { $ref: "#/components/responses/FuturesNotEntitled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+
+  /v1/cpr/last-trade:
+    get:
+      summary: Last-trade daily closes for a futures symbol (CPR input)
+      operationId: getFuturesLastTradeCloses
+      x-credits: 1
+      tags: [Futures]
+      description: |
+        The session's last traded price for each trading date in
+        `[from, to]` (inclusive UTC trading dates, at most 400 days), the
+        close a Central Pivot Range is built from. Dates without a close are
+        left out; `partial: true` means some due dates could not be served
+        this time. Off by default: needs `atlas.futures = 1` and
+        `atlas.futuresIndicators = 1`, otherwise `403` `not_entitled` before
+        metering. Responses are `Cache-Control: private`.
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          description: Futures symbol, continuous (`ES1`) or outright (`ESZ26`).
+          schema: { type: string }
+          example: ES1
+        - $ref: "#/components/parameters/FuturesFrom"
+        - $ref: "#/components/parameters/FuturesTo"
+      responses:
+        "200":
+          description: 'Last-trade closes, or `{ "s": "no_data" }`.'
+          headers:
+            X-Credits-Remaining: { $ref: "#/components/headers/CreditsRemaining" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [s]
+                properties:
+                  s: { type: string, enum: [ok, no_data] }
+                  symbol: { type: string }
+                  partial: { type: boolean }
+                  closes:
+                    type: array
+                    items:
+                      type: object
+                      required: [date, price]
+                      properties:
+                        date: { type: string, format: date }
+                        price: { type: number }
+        "400": { $ref: "#/components/responses/FuturesInvalidParameter" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/InsufficientCredits" }
+        "403": { $ref: "#/components/responses/FuturesNotEntitled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+
+  /v1/indicators/session-levels:
+    get:
+      summary: Session reference levels for a futures session
+      operationId: getSessionLevels
+      x-credits: 1
+      tags: [Futures]
+      description: |
+        The horizontal reference levels Atlas's Session Levels overlay draws
+        for one session: prior day high, low and close, Asia, London,
+        premarket and overnight ranges, initial balance, swing, week and
+        month levels. Folded on the root's front contract for today and
+        later dates. Off by default: needs `atlas.futures = 1` and
+        `atlas.futuresIndicators = 1`, otherwise `403` `not_entitled` before
+        metering. Responses are `Cache-Control: private`.
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          description: Futures symbol, continuous (`ES1`) or outright (`ESZ26`). Send it unencoded.
+          schema: { type: string }
+          example: ES1
+        - $ref: "#/components/parameters/FuturesSessionDate"
+        - name: swing
+          in: query
+          description: Swing lookback, in sessions.
+          schema: { type: integer, minimum: 0 }
+        - name: asia
+          in: query
+          description: Asia window override, `HHMM-HHMM`, optionally `~et`, `~ct`, `~mt`, `~pt`, `~utc` or `~uk`.
+          schema: { type: string }
+        - name: london
+          in: query
+          description: London window override, same form as `asia`.
+          schema: { type: string }
+        - name: premkt
+          in: query
+          description: Premarket window override, same form as `asia`.
+          schema: { type: string }
+        - name: ovn
+          in: query
+          description: Overnight window override, same form as `asia` (default `1800-0930` ET).
+          schema: { type: string }
+        - name: ib
+          in: query
+          description: Initial-balance minutes from the 09:30 ET open (clamped).
+          schema: { type: integer, minimum: 0 }
+        - name: ibpre
+          in: query
+          description: Minutes before 09:30 ET the initial balance starts (clamped to 0 to 330).
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: The session's levels.
+          headers:
+            X-Credits-Remaining: { $ref: "#/components/headers/CreditsRemaining" }
+          content: { application/json: { schema: { type: object } } }
+        "400": { $ref: "#/components/responses/FuturesInvalidParameter" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/InsufficientCredits" }
+        "403": { $ref: "#/components/responses/FuturesNotEntitled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+
+  /v1/indicators/footprint:
+    get:
+      summary: Footprint ladders (buy and sell volume per price) for a futures session
+      operationId: getFootprint
+      x-credits: 3
+      tags: [Futures]
+      description: |
+        Per-candle buy and sell volume at each price row, the ladders Atlas's
+        Footprint indicator draws, built from one-minute bars. `poc` is an
+        index into `rows`. Off by default: needs `atlas.futures = 1` and
+        `atlas.futuresIndicators = 1`, otherwise `403` `not_entitled` before
+        metering. Responses are `Cache-Control: private`.
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          description: Futures symbol, continuous (`ES1`) or outright (`ESZ26`). Send it unencoded.
+          schema: { type: string }
+          example: ES1
+        - $ref: "#/components/parameters/FuturesSessionDate"
+        - name: interval
+          in: query
+          required: true
+          description: Candle size in minutes.
+          schema: { type: integer, minimum: 2, maximum: 720 }
+          example: 5
+        - name: rowHeight
+          in: query
+          required: true
+          description: Row height as a price step (ticks times the contract's tick size), 0.000001 to 1000.
+          schema: { type: number }
+          example: 0.25
+        - name: tz
+          in: query
+          description: >-
+            IANA timezone for candle timestamps and extended-hours clock
+            bucketing. Defaults to `UTC`, so `candles[].t` returns standard
+            Unix UTC seconds (the same Unix UTC epoch used by `/v1/history`,
+            `/v1/orbs`, `/v1/rolls`, and `/v1/indicators/timmy-trades`;
+            `ext=false` still anchors to the 09:30 ET open, while `ext=true`
+            is clock-aligned to `tz`). Passing a non-UTC timezone (for example
+            `America/New_York`) shifts `candles[].t` into chart-space seconds
+            (`utc + offset`).
+          schema: { type: string, default: UTC }
+        - name: ext
+          in: query
+          description: Include extended hours; false buckets regular hours from the 09:30 ET open.
+          schema: { type: boolean, default: false }
+        - name: hourGrid
+          in: query
+          description: "`utc` puts extended whole-hour candles on the UTC hour grid. The only accepted value."
+          schema: { type: string, enum: [utc] }
+      responses:
+        "200":
+          description: The session's footprint ladders.
+          headers:
+            X-Credits-Remaining: { $ref: "#/components/headers/CreditsRemaining" }
+          content: { application/json: { schema: { type: object } } }
+        "400": { $ref: "#/components/responses/FuturesInvalidParameter" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/InsufficientCredits" }
+        "403": { $ref: "#/components/responses/FuturesNotEntitled" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/GatewayTimeout" }
+
+  /v1/indicators/timmy-trades:
+    get:
+      summary: Large prints (Timmy Trades) for one finished futures session
+      operationId: getTimmyTrades
+      x-credits: 3
+      tags: [Futures]
+      description: |
+        Every exchange match event at or above the root's size floor in one
+        finished session, aggregated per match event (the prints sharing one
+        timestamp on one side, sizes summed, the last fill's price). Covers
+        ES, NQ, MES, MNQ, CL, GC, RTY, YM and SI. A session is served once it
+        has closed (17:00 ET); a session with no qualifying prints answers
+        `{ "s": "no_data" }`. Off by default: needs `atlas.futures = 1` and
+        `atlas.futuresIndicators = 1`, otherwise `403` `not_entitled` before
+        metering. Responses are `Cache-Control: private`.
+      parameters:
+        - name: symbol
+          in: query
+          required: true
+          description: Continuous (`ES1`) or outright (`MESZ26`) symbol of a covered root. Send it unencoded.
+          schema: { type: string }
+          example: ES1
+        - name: date
+          in: query
+          required: true
+          description: "Session date in New York, YYYY-MM-DD, from 2020-01-01. Finished sessions only: a date is served once 17:00 ET on that date has passed, so today becomes available at 17:00 ET. An unfinished or future date is a 400 invalid_parameter, never charged."
+          schema: { type: string, format: date }
+          example: "2026-10-01"
+        - name: ext
+          in: query
+          description: Include extended-hours prints; false keeps regular hours only.
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: 'The session''s events, or `{ "s": "no_data" }`.'
+          headers:
+            X-Credits-Remaining: { $ref: "#/components/headers/CreditsRemaining" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [s]
+                properties:
+                  s: { type: string, enum: [ok, no_data] }
+                  symbol: { type: string }
+                  date: { type: string, format: date }
+                  floor: { type: integer, description: Minimum event size for this root. }
+                  events:
+                    type: array
+                    description: "`[time_us, price, size, side]`, side `B`, `S` or `U`, sorted by time then side."
+                    items:
+                      type: array
+                      items: {}
+        "400": { $ref: "#/components/responses/FuturesInvalidParameter" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "402": { $ref: "#/components/responses/InsufficientCredits" }
+        "403": { $ref: "#/components/responses/FuturesNotEntitled" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
         "504": { $ref: "#/components/responses/GatewayTimeout" }
@@ -868,6 +1297,27 @@ components:
       required: true
       description: Ticker (e.g. `SPY`).
       schema: { type: string, example: SPY }
+    FuturesFrom:
+      name: from
+      in: query
+      required: true
+      description: First trading date, Unix seconds (its UTC date is used).
+      schema: { type: integer, format: int64 }
+      example: 1767225600
+    FuturesTo:
+      name: to
+      in: query
+      required: true
+      description: Last trading date, Unix seconds (its UTC date is used). At most 400 days after `from`.
+      schema: { type: integer, format: int64 }
+      example: 1767830400
+    FuturesSessionDate:
+      name: date
+      in: query
+      required: true
+      description: Session date in New York, YYYY-MM-DD, from 2020-01-01 to tomorrow.
+      schema: { type: string, format: date }
+      example: "2026-10-01"
 
   headers:
     CreditsRemaining:
@@ -875,11 +1325,24 @@ components:
       schema: { type: integer, example: 4999 }
 
   schemas:
+    ContractRow:
+      type: object
+      description: One listed outright contract of a futures root.
+      required: [symbol, description, exchange, expiration, is_front]
+      properties:
+        symbol: { type: string, description: "Canonical symbol with a 2-digit year, for example ESU26.", example: ESU26 }
+        description: { type: string, example: "E-mini S&P 500 Sep 2026" }
+        exchange: { type: string, description: "Display venue: CME, COMEX, NYMEX or CBOT.", example: CME }
+        expiration: { type: string, format: date, description: "Expiration date, YYYY-MM-DD." }
+        min_move: { type: number, description: "Price tick, for example 0.25 on ES. Omitted when unknown, never 0.", example: 0.25 }
+        is_front: { type: boolean, description: "True for the contract the continuous symbol (ES1) is on." }
+
     HistoryOk:
       type: object
       required: [s, t, o, h, l, c, v]
       properties:
         s: { type: string, enum: [ok], description: Status flag. }
+        partial: { type: boolean, description: "True when a data source was unavailable or live data wasn't ready. The page may be missing bars." }
         t:
           type: array
           description: Bar open times, Unix seconds (UTC), oldest-first.
@@ -889,6 +1352,10 @@ components:
         l: { type: array, description: Lows., items: { type: number } }
         c: { type: array, description: Closes., items: { type: number } }
         v: { type: array, description: Volumes., items: { type: number } }
+        vt:
+          type: array
+          description: Total volume per bar, falling back to v for rows without a separate total.
+          items: { type: number }
         bv:
           type: array
           description: Buy (aggressor) volume per bar, equities where available.
@@ -906,6 +1373,7 @@ components:
       required: [s]
       properties:
         s: { type: string, enum: [no_data] }
+        partial: { type: boolean, description: "True when a data source was unavailable or live data wasn't ready. The requested window may still contain bars." }
         nextTime:
           type: integer
           format: int64
@@ -958,9 +1426,9 @@ components:
         type: { type: string, enum: [stock, fund, dr, index], description: "Equities, ETFs included, currently read `stock`; indices read `index`. `fund` and `dr` are in the range /v1/config advertises (`symbols_types`), but no current /v1/search or /v1/symbols row returns them." }
         session:
           type: string
-          example: "0400-2000"
+          example: "2000-2000"
           description: >-
-            `session` is `"0400-2000"` for every symbol. With `/v1/history?extended=false` (the default), intraday bars anchor at the 09:30 ET open (`240` → 09:30, 13:30), not at `session`; with `extended=true`, they are clock-aligned.
+            `session` is `"2000-2000"` for stocks and ETFs (a trading day runs from 20:00 ET the evening before; overnight bars start at 21:00 ET) and `"0400-2000"` for indices. With `/v1/history?extended=false` (the default), intraday bars anchor at the 09:30 ET open (`240` → 09:30, 13:30), not at `session`; with `extended=true`, they are clock-aligned.
         timezone: { type: string, example: America/New_York }
         exchange: { type: string, example: "US Equities", description: "Exchange display name. Equities, ETFs included, currently read `US Equities`; indices carry their venue (for example `CBOE`)." }
         minmov: { type: integer, example: 1, description: "Always 1 today." }
@@ -1088,3 +1556,24 @@ components:
         `gateway_timeout`: the request ran longer than 25 seconds and was
         cancelled. Refunded; retry, or narrow the range.
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    FuturesInvalidParameter:
+      description: |
+        `invalid_parameter`: a missing or malformed parameter, an unknown
+        root, or a symbol that isn't a supported futures symbol. Refused
+        before metering: never charged, no `X-Credits-Remaining`,
+        `Cache-Control: no-store`.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    FuturesNotEntitled:
+      description: |
+        Never charged. `not_entitled`: futures routes are off for every
+        account by default and need both `atlas.futures = 1` and
+        `atlas.futuresIndicators = 1` on the account (no upgrade link; no
+        plan includes them). Also `account_suspended`, `account_blocked`, or
+        the gateway's `forbidden` for a bad key. Refused before metering,
+        `Cache-Control: no-store`.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            futuresOff: { value: { error: { code: not_entitled, message: "ES1: futures data isn't available through the API." } } }
+            indicatorsOff: { value: { error: { code: not_entitled, message: "Futures indicators aren't enabled for this account." } } }
