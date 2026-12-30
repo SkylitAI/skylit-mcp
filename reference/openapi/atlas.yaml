@@ -99,13 +99,13 @@ info:
     published above, so check your range before sending it rather than
     discovering the limit by retrying.
 
-    **Rate limits.** A safety ceiling of 600 requests / minute per key is
-    enforced by the Skylit gateway; over it the gateway answers `429`
-    `rate_limited`. This is runaway protection, not a quota: credit metering
-    does the per-customer accounting. Responses carry `X-RateLimit-Limit` (the
-    ceiling, 600), `X-RateLimit-Remaining` (requests left in the current
-    window) and `X-RateLimit-Reset` (Unix time, in seconds, when the window
-    resets). The gateway's `429` has no `Retry-After`: wait until
+    **Rate limits.** Each key has a requests-per-minute limit set by the
+    account's plan (120 per key; 60 with an invite code), counted across every
+    Skylit API host. Read it from `X-RateLimit-Limit` instead of hard-coding a
+    number. Over it the gateway answers `429` `rate_limited`. Responses carry
+    `X-RateLimit-Limit` (the key's limit), `X-RateLimit-Remaining` (requests
+    left in the current window) and `X-RateLimit-Reset` (Unix time, in
+    seconds, when the window resets). The gateway's `429` has no `Retry-After`: wait until
     `X-RateLimit-Reset`. `429`s from the API itself (concurrency and stream
     limits) carry `Retry-After`.
 
@@ -150,11 +150,17 @@ paths:
         covering `[from, to)` (Unix seconds; `to` is exclusive). Returns column arrays (`t`, `o`,
         `h`, `l`, `c`, `v`) of equal length, oldest-first. When the window
         holds no bars the response is a `200` with `{ "s": "no_data" }` (plus
-        `nextTime` pointing at the nearest earlier bar when one exists), per the
-        UDF contract. Equity bars also carry sided-volume columns (`bv`/`sv`/`uv`
+        an optional `nextTime` hint, see `HistoryNoData`), per the UDF
+        contract. Equity bars also carry sided-volume columns (`bv`/`sv`/`uv`
         = buy / sell / unclassified) where available. The optional `vt` column
         gives total volume for every row, falling back to `v` where needed.
         It is never sent on the Free API plan. The sides still reconcile to `v`.
+
+        **Stock splits.** Prices are as traded, not adjusted for splits. On the
+        day a split takes effect the price steps by the split ratio: BKNG daily
+        closes go from 4194.31 to 176.19 on 2026-04-06. Adjust the earlier bars
+        yourself before you compute returns, averages or a backtest across a
+        split.
 
         ## Request-window limit
 
@@ -201,15 +207,17 @@ paths:
             last hour covers 15:30–16:00); `240` → 09:30, 13:30. A bar whose
             window would run past 16:00 ET ends at 16:00. With `extended=true`
             intraday bars sit on the clock grid (for example `240` → 00:00,
-            04:00 … UTC). `D` is one session; `W` is one week, stamped Monday
-            00:00 UTC.
+            04:00 … UTC). `D` is one session, stamped 00:00 UTC of its trading
+            date; `W` is one week, stamped Monday 00:00 UTC. Use 00:00 UTC for
+            `from` and `to` with `D`: a window that starts at midnight New York
+            time starts after that day's stamp and leaves the day out.
 
             Window. A bar belongs to the request whose `[from, to)` holds its
             OPEN time `t`, and it is always complete: the bar opening just
             before `to` includes its rows at and after `to` (if it is the
             current bar, it is still forming). A bar opening before `from` is
-            not returned. When the window holds no bar but an earlier one
-            exists, the answer is `no_data` with `nextTime`.
+            not returned. When the window holds no bar the answer is `no_data`,
+            usually with a `nextTime` hint.
           schema:
             type: string
             enum: ["1", "2", "3", "5", "10", "15", "30", "45", "60", "120", "240", "480", "D", "W"]
@@ -217,7 +225,10 @@ paths:
         - name: from
           in: query
           required: true
-          description: Window start, Unix seconds (UTC).
+          description: |
+            Window start, Unix seconds (UTC). Must not be after `to`. Only daily
+            bars of futures accept that, and are charged as usual: in the evening
+            the forming bar already carries the next day's 00:00 UTC stamp.
           schema: { type: integer, format: int64, example: 1748131200 }
         - name: to
           in: query
@@ -289,8 +300,8 @@ paths:
             (for example an unsupported `resolution`, a malformed `symbol`, or a
             `from`/`to` outside the representable range), as `invalid_parameter`.
             Never charged. A parameter refused before metering (missing or
-            malformed, an unsupported `resolution`, a malformed symbol) carries
-            no `X-Credits-Remaining`; a range refused by the history handler
+            malformed, an unsupported `resolution`, a malformed symbol, a `from`
+            after `to` except on daily futures bars) carries no `X-Credits-Remaining`; a range refused by the history handler
             (too wide, or an unusable `from`/`to`) reached metering, was
             refunded, and carries it.
           headers:
@@ -521,12 +532,12 @@ paths:
         |---|---|---|
         | `connected` | no | `{symbols, resolution, creditsRemaining, creditsPerMinute, maxDurationSeconds}` |
         | `bar` | yes | `{symbol, resolution, t, o, h, l, c, v, bv, sv, uv, coalesced}`, plus optional `vt` for total volume (never on the Free API plan). On connect: the two latest bars per symbol; then every new bar and every change to the two latest ones. |
-        | `stale` | no | `{symbol, reason: "upstream_unavailable" \| "snapshot_failed" \| "missed_updates", message}`: this server cannot confirm the symbol's bars are current (its live feed connection is down, the initial snapshot could not be read, or updates stopped arriving). Bar events resume after `fresh`. |
+        | `stale` | no | `{symbol, reason: "upstream_unavailable" \| "snapshot_failed" \| "missed_updates", message}`: this server cannot confirm the symbol's bars are current (its live feed connection is down, the initial snapshot could not be read, or updates stopped arriving). No `bar` is sent while a symbol is stale; the bars held back follow `fresh`. |
         | `fresh` | no | `{symbol}`: the symbol is current again after `stale`. |
         | `symbol_unavailable` | no | `{symbol, reason: "no_live_bars", message}`: no bars yet in the symbol's current session (for example before a stock's overnight open at 21:00 ET). |
-        | `gap` | no | `{symbol, from, to, message}`: on resume, bars in `[from, to)` are not replayed; fetch them from `/v1/history`. |
+        | `gap` | no | `{symbol, from, to, message}`: on resume or after `stale`, bars in `[from, to)` are not replayed; fetch them from `/v1/history`. |
         | `credits` | no | `{remaining, charged}` after each per-minute debit. |
-        | `closed` | no | `{reason}`; the stream ends. `insufficient_credits`, `monthly_cap_reached`, `account_suspended`, `key_revoked` (an API key on the account was revoked after this stream opened), `credit_check_failed`, `api_paused`, `account_blocked`, `stream_disabled` (streaming was turned off for the account), `not_entitled` (Atlas, or futures for a streamed futures symbol, was taken off the account after this stream opened; checked each minute), `stream_error`. |
+        | `closed` | no | `{reason}`; the stream ends. `insufficient_credits`, `monthly_cap_reached`, `account_suspended`, `key_revoked` (an API key on the account was revoked after this stream opened), `credit_check_failed`, `api_paused`, `account_blocked`, `stream_disabled` (streaming was turned off for the account), `not_entitled` (Atlas, or futures for a streamed futures symbol, was taken off the account after this stream opened; checked each minute), `stream_error`. Reconnect with backoff and `Last-Event-ID` after `credit_check_failed`, `api_paused` and `stream_error`; while the API is paused, connecting answers `503` with `Retry-After`. `key_revoked` closes every open stream of the account: reconnect the same way if your own key is still valid, and stop on `401` or `403`. After any other reason, fix the cause first. |
         | `reconnect` | yes | `{reason: "max_duration" \| "server_shutdown"}`; the stream ends. Reconnect with `Last-Event-ID`. |
         | `: ping` | no | SSE comment every 15 s so idle proxies keep the connection. |
 
@@ -1203,9 +1214,8 @@ paths:
         Also carries **`max_fetch_trading_days`**: the `/v1/history`
         request-window cap, keyed by every advertised resolution. Read it once
         at startup and size your history pages from it, rather than hardcoding a
-        window that later drifts — or discovering the limit by being rejected,
-        which costs a credit each time. This call is free precisely so the limit
-        is knowable in advance.
+        window that later drifts, or discovering the limit by being rejected.
+        This call is free precisely so the limit is knowable in advance.
 
         The values are served from the same limits the server enforces, so they
         cannot disagree with it. A charting client can ignore the field: it is
@@ -1377,7 +1387,12 @@ components:
         nextTime:
           type: integer
           format: int64
-          description: Unix seconds of the nearest earlier bar, when one exists.
+          description: |
+            Optional hint, Unix seconds: where to look for bars next. When paging
+            back, use it only if it is earlier than `from`; otherwise continue
+            from `from`, or you ask for the same empty window again. It is not
+            always the open time of a bar. Tick and second resolutions can omit
+            it even when older bars exist.
 
     HistoryError:
       type: object
