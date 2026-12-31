@@ -205,7 +205,9 @@ paths:
             at the 09:30 ET open and cover regular hours only: `5` → 09:30,
             09:35 …; `45` → 09:30, 10:15 …; `60` → 09:30, 10:30 … 15:30 (the
             last hour covers 15:30–16:00); `240` → 09:30, 13:30. A bar whose
-            window would run past 16:00 ET ends at 16:00. With `extended=true`
+            window would run past the close ends there: 16:00 ET, or 16:16 for
+            `VIX`, `VVIX` and some other Cboe volatility indexes, whose last
+            minute is stamped 16:15. With `extended=true`
             intraday bars sit on the clock grid (for example `240` → 00:00,
             04:00 … UTC). `D` is one session, stamped 00:00 UTC of its trading
             date; `W` is one week, stamped Monday 00:00 UTC. Use 00:00 UTC for
@@ -251,8 +253,9 @@ paths:
             post-market and, for stocks and ETFs, overnight (21:00–04:00 ET).
             Overnight bars start with the 2026-12-07 session, which opened at
             21:00 ET on 2026-12-06; indices have none. Default is regular
-            trading hours only (09:30–16:00 ET). `D` and `W` bars of stocks
-            and ETFs are the same with either value: regular hours only.
+            trading hours only (09:30–16:00 ET; `VIX`, `VVIX` and some other
+            Cboe volatility indexes include the minute stamped 16:15). `D` and
+            `W` bars of stocks and ETFs are the same with either value: regular hours only.
 
             Changed 2026-10-08: regular-hours bars on the 1-hour tier are
             stamped on the half hour (09:30 … 15:30 ET), 30 minutes later than
