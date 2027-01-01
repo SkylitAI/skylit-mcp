@@ -1391,11 +1391,11 @@ components:
           type: integer
           format: int64
           description: |
-            Optional hint, Unix seconds: where to look for bars next. When paging
-            back, use it only if it is earlier than `from`; otherwise continue
-            from `from`, or you ask for the same empty window again. It is not
-            always the open time of a bar. Tick and second resolutions can omit
-            it even when older bars exist.
+            Optional hint, Unix seconds, always before `from`: where to look for
+            older bars. It can be the start of a day that has bars, so when paging
+            back set the next `to` to `nextTime` plus one day, or to `from` if
+            that is earlier. Tick and second resolutions can omit it even when
+            older bars exist.
 
     HistoryError:
       type: object
